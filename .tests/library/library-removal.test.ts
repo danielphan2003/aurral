@@ -400,7 +400,8 @@ test("an ingested artist without a MusicBrainz ID is deleted with its files", as
   const created = await createAlbum();
   const artist = withoutMusicBrainzId(created.artist);
   const albumDir = path.dirname(requireFixture(created.tracks[0]).filePath!);
-  await fs.writeFile(path.join(albumDir, "1.lrc"), "[00:00.00]la");
+  for (const extension of ["ttml", "elrc", "lrc", "txt"])
+    await fs.writeFile(path.join(albumDir, `1.${extension}`), "Lyrics");
   await fs.writeFile(path.join(albumDir, "cover.jpg"), "art");
   const other = libraryStore.upsertLibraryArtist({
     identityKey: "mbid:dddddddd-dddd-4ddd-8ddd-000000000001",

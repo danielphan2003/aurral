@@ -13984,6 +13984,7 @@ button.playlist-detail__cover {
 }
 
 .player-lyrics.is-synced .player-lyrics__line.is-past {
+  --lyric-word-filled: var(--aurral-text-subtle);
   color: var(--aurral-text-subtle);
 }
 
@@ -13995,6 +13996,40 @@ button.playlist-detail__cover {
   .player-lyrics.is-synced .player-lyrics__line:not(.is-active):hover {
     color: var(--aurral-text);
   }
+}
+
+.player-lyrics__text {
+  display: block;
+}
+
+.player-lyrics__translation {
+  display: block;
+  margin-top: var(--aurral-space-outer);
+  color: var(--aurral-text-muted);
+  font-size: var(--aurral-font-sm);
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 1.5;
+}
+
+.player-lyrics__word {
+  background: linear-gradient(
+    to right,
+    var(--lyric-word-filled, var(--aurral-text)) var(--word-progress, 0%),
+    var(--aurral-text-subtle) var(--word-progress, 0%)
+  );
+  background-clip: text;
+  color: transparent;
+  white-space: pre-wrap;
+}
+
+.player-lyrics .is-background .player-lyrics__line {
+  opacity: 0.7;
+  font-size: var(--aurral-font-sm);
+}
+
+.player-lyrics .is-duet-alternate .player-lyrics__line {
+  text-align: right;
 }
 
 .player-lyrics__skeleton {

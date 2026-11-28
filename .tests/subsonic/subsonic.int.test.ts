@@ -230,7 +230,7 @@ test("exposes getOpenSubsonicExtensions without authentication", async () => {
   assert.deepEqual(body.openSubsonicExtensions, [
     { name: "formPost", versions: [1] },
     { name: "topSongsByArtistId", versions: [1] },
-    { name: "songLyrics", versions: [1] },
+    { name: "songLyrics", versions: [1, 2] },
     { name: "transcodeOffset", versions: [1] },
     { name: "indexBasedQueue", versions: [1] },
   ]);

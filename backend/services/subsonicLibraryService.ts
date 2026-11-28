@@ -147,6 +147,7 @@ type SubsonicSong = {
   starred?: string;
   musicBrainzId: string;
   mediaType: string;
+  replayGain?: Partial<Record<"trackGain" | "albumGain" | "trackPeak" | "albumPeak", number>>;
   bitRate?: number;
   year?: number;
 } & SubsonicGenreFields &
@@ -333,6 +334,23 @@ const ratingFields = (library: Viewer, key: string) => {
   );
 };
 
+const replayGainFromMetadata = (metadata: unknown) => {
+  const tags = readField(metadata, "tags");
+  const values = [
+    ["trackGain", "replaygain_track_gain", "dB"],
+    ["albumGain", "replaygain_album_gain", "dB"],
+    ["trackPeak", "replaygain_track_peak", "ratio"],
+    ["albumPeak", "replaygain_album_peak", "ratio"],
+  ] as const;
+  return Object.fromEntries(
+    values.flatMap(([name, tag, unit]) => {
+      const raw = readField(tags, tag);
+      const value = typeof raw === "number" ? raw : readField(raw, unit);
+      return typeof value === "number" && Number.isFinite(value) ? [[name, value]] : [];
+    }),
+  );
+};
+
 const toSong = (
   library: IndexedLibrary,
   track: LibraryTrack,
@@ -379,6 +397,8 @@ const toSong = (
     musicBrainzId: track.mbid || "",
     mediaType: "song",
   };
+  const replayGain = replayGainFromMetadata(track.metadata);
+  if (Object.keys(replayGain).length) song.replayGain = replayGain;
   const bitRate = bitRateKbps(file?.quality);
   if (bitRate) song.bitRate = bitRate;
   const releaseYear = year(album?.releaseDate);

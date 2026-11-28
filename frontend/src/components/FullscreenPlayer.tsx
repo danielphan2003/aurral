@@ -6,7 +6,7 @@ import { useModalDialog } from "../hooks/useModalDialog.ts";
 import ArtworkImage from "./ArtworkImage";
 import { LibraryItemMenu } from "./LibraryItemMenu";
 import PlayerDevicesButton from "./PlayerDevicesButton";
-import PlayerLyrics, { useTrackLyrics } from "./PlayerLyrics";
+import PlayerLyrics, { LyricText, useTrackLyrics } from "./PlayerLyrics";
 import PlayerOriginLink from "./PlayerOriginLink";
 import { PlayerMiniProgress, PlayerSeek } from "./PlayerProgress";
 import { UpNextQueue } from "./PlayerQueue";
@@ -260,14 +260,14 @@ function StageControls({ compact = false }: { compact?: boolean }) {
 }
 
 function CurrentLyric({ track }: { track: PlayerTrack }) {
-  const { lines, synced, active } = useTrackLyrics(track);
+  const { lines, synced, active, pausedPosition } = useTrackLyrics(track);
   const line = synced ? lines[active] : undefined;
   if (!line) return null;
   const next = lines[active + 1]?.value;
   return (
     <div className="fullscreen-player__lyric">
       <p key={active} className="fullscreen-player__lyric-now">
-        {line.value || "♪"}
+        <LyricText line={line} state="active" pausedPosition={pausedPosition} />
       </p>
       {next ? <p className="fullscreen-player__lyric-next">{next}</p> : null}
     </div>

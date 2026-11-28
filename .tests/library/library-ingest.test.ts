@@ -155,7 +155,8 @@ test("copy files music under Aurral's names, keeps the source, and starts unmoni
     title: "Second",
     track: "2",
   });
-  await writeFile(path.join(source, "rips", "a.lrc"), "[00:00.00]Hello");
+  for (const extension of ["ttml", "elrc", "lrc", "txt"])
+    await writeFile(path.join(source, "rips", `a.${extension}`), "Lyrics");
   await writeFile(path.join(source, "rips", "cover.jpg"), "cover");
 
   const items = await apply(await ingest(source, "copy"));
@@ -169,10 +170,13 @@ test("copy files music under Aurral's names, keeps the source, and starts unmoni
     ],
   );
   assert.equal(await exists(first), true);
-  assert.equal(
-    await readFile(path.join(albumDir, "01 - First_ Song.lrc"), "utf8"),
-    "[00:00.00]Hello",
-  );
+  for (const extension of ["ttml", "elrc", "lrc", "txt"]) {
+    assert.equal(
+      await readFile(path.join(albumDir, `01 - First_ Song.${extension}`), "utf8"),
+      "Lyrics",
+    );
+    assert.equal(await readFile(path.join(source, "rips", `a.${extension}`), "utf8"), "Lyrics");
+  }
   assert.equal(await readFile(path.join(albumDir, "cover.jpg"), "utf8"), "cover");
   assert.notEqual(
     (await stat(first)).ino,

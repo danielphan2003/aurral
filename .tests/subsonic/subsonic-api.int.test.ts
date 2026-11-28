@@ -1,3 +1,5 @@
+import { richTtml } from "../helpers/lyricsFixtures.ts";
+import type { structuredLyrics } from "../../backend/services/lyricsService.ts";
 import { requireFixture } from "../playlists/fixtures.ts";
 import assert from "node:assert/strict";
 import { test, beforeAll, afterAll } from "vite-plus/test";
@@ -112,11 +114,7 @@ type SubsonicPayload = {
   artistInfo2: { similarArtist: SubsonicEntry[]; largeImageUrl: string };
   lyrics: { value: string };
   lyricsList: {
-    structuredLyrics: {
-      lang: string;
-      synced: boolean;
-      line: { value: string; start?: number }[];
-    }[];
+    structuredLyrics: ReturnType<typeof structuredLyrics>[];
   };
   [key: string]: unknown;
 };
@@ -205,6 +203,10 @@ function canonicalTags(title: string, trackNumber: number, recordingMbid: string
       title,
       track: { no: trackNumber, of: null },
       genre: ["Rock"],
+      replaygain_track_gain: { dB: -7.5, ratio: 0.4217 },
+      replaygain_album_gain: { dB: -6, ratio: 0.5012 },
+      replaygain_track_peak: { ratio: 0.95, dB: -0.4455 },
+      replaygain_album_peak: { ratio: 1.01, dB: 0.0864 },
       musicbrainz_albumartistid: ["11111111-1111-4111-8111-111111111111"],
       musicbrainz_albumid: "22222222-2222-4222-8222-222222222222",
       musicbrainz_releasegroupid: "22222222-2222-4222-8222-222222222222",
@@ -1038,6 +1040,66 @@ test("returns sidecar and embedded lyrics through both Subsonic lyrics endpoints
     db.prepare("UPDATE library_media_files SET path = ? WHERE path = ?").run(fixturePath, mp3Path);
     await writeFile(fixturePath, original);
   }
+});
+
+test("returns enhanced TTML lyrics and language layers in JSON and XML", async () => {
+  const song = requireFixture(
+    responseJson(await request("getRandomSongs", { size: 1 })).randomSongs.song[0],
+  );
+  const sidecar = fixturePath.replace(/\.[^.]+$/, ".ttml");
+  try {
+    await writeFile(sidecar, richTtml);
+    const plain = responseJson(await request("getLyricsBySongId", { id: song.id })).lyricsList
+      .structuredLyrics;
+    assert.equal(plain.length, 1);
+    assert.equal(plain[0]?.cueLine, undefined);
+    assert.deepEqual(plain[0]?.line[0], { start: 1000, value: "안녕 세상" });
+    const plainXml = await request("getLyricsBySongId", { id: song.id, f: "xml" });
+    assert.match(plainXml.body, /<line start="1000">안녕 세상<\/line>/);
+    assert.doesNotMatch(plainXml.body, /cueLine|<agent /);
+    for (const enhanced of ["true", "1"]) {
+      const rich = responseJson(await request("getLyricsBySongId", { id: song.id, enhanced }))
+        .lyricsList.structuredLyrics;
+      assert.deepEqual(
+        rich.map((entry) => [entry.lang, entry.kind]),
+        [
+          ["ko", "main"],
+          ["en", "translation"],
+          ["ko-Latn", "pronunciation"],
+        ],
+      );
+      assert.equal(rich[0]?.cueLine?.[0]?.cue[1]?.byteStart, 7);
+      assert.equal(rich[0]?.cueLine?.[0]?.cue[1]?.byteEnd, 12);
+      const xml = await request("getLyricsBySongId", { id: song.id, enhanced, f: "xml" });
+      assert.match(xml.body, /<cueLine[^>]*value="안녕 세상"[^>]*>/);
+      assert.match(xml.body, /<cue start="2000" end="3000" byteStart="7" byteEnd="12">세상<\/cue>/);
+      assert.match(xml.body, /<agent id="v1:bg" role="bg"\/>/);
+      assert.match(xml.body, /lang="ko-Latn"[^>]*kind="pronunciation"/);
+    }
+  } finally {
+    await rm(sidecar, { force: true });
+  }
+});
+
+test("serializes cached ReplayGain tags on Subsonic songs in JSON and XML", async () => {
+  const song = requireFixture(
+    responseJson(await request("getRandomSongs", { size: 1 })).randomSongs.song[0],
+  );
+  assert.deepEqual(song.replayGain, {
+    trackGain: -7.5,
+    albumGain: -6,
+    trackPeak: 0.95,
+    albumPeak: 1.01,
+  });
+  const direct = responseJson(await request("getSong", { id: song.id })).song;
+  assert.deepEqual(direct.replayGain, song.replayGain);
+  const album = responseJson(await request("getAlbum", { id: song.albumId })).album;
+  assert.deepEqual(album.song.find((entry) => entry.id === song.id)?.replayGain, song.replayGain);
+  const xml = await request("getSong", { id: song.id, f: "xml" });
+  assert.match(
+    xml.body,
+    /<replayGain trackGain="-7.5" albumGain="-6" trackPeak="0.95" albumPeak="1.01"\/>/,
+  );
 });
 
 test("browses library artists, albums, and songs with stable protocol IDs", async () => {
