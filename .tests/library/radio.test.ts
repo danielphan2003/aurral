@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
-import { beforeEach, test } from "vite-plus/test";
+import { beforeEach, test, vi } from "vite-plus/test";
 import { resetDatabase, setupIsolatedBackend } from "../helpers/backendTestHarness.ts";
 
-const [, { db }, store, { addDiscoveryFeedback }, { buildRadio }, { getSimilarSongs }] =
-  await setupIsolatedBackend(
-    "library-radio",
-    () => import("../../backend/config/db-sqlite.ts"),
-    () => import("../../backend/services/libraryMediaStore.ts"),
-    () => import("../../backend/services/discovery/feedback.ts"),
-    () => import("../../backend/services/radio.ts"),
-    () => import("../../backend/services/subsonicLibraryService.ts"),
-  );
+const [
+  ,
+  { db },
+  store,
+  { addDiscoveryFeedback },
+  { buildRadio },
+  { getSimilarSongs },
+  { blockTag },
+] = await setupIsolatedBackend(
+  "library-radio",
+  () => import("../../backend/config/db-sqlite.ts"),
+  () => import("../../backend/services/libraryMediaStore.ts"),
+  () => import("../../backend/services/discovery/feedback.ts"),
+  () => import("../../backend/services/radio.ts"),
+  () => import("../../backend/services/subsonicLibraryService.ts"),
+  () => import("../../backend/services/discovery/blockedTags.ts"),
+);
 
 const seeded = (seed: number) => () => {
   seed = (seed * 1103515245 + 12345) % 2147483648;
@@ -206,6 +214,111 @@ test("Subsonic similar songs follow the song id and leave out the song itself", 
 
   assert.equal(songs?.length, 5);
   assert.ok(songs?.every((song) => song.id !== seedId));
-  assert.deepEqual(await getSimilarSongs(seedId, { artistOnly: true }, user), []);
+  const songs2 = await getSimilarSongs(seedId, { artistOnly: true, count: "10" }, user);
+  assert.equal(songs2.length, 5);
+  assert.ok(songs2.every((song) => song.id !== seedId));
   assert.deepEqual(await getSimilarSongs("song:missing", {}, user), []);
+});
+
+test("sonic radio maps Subsonic IDs and artist/title, filters exclusions and blocks, and tops up natively", async () => {
+  const seed = addArtist("Seed", 2, ["rock"]);
+  const sonic = addArtist("Sonic", 2);
+  const blocked = addArtist("Blocked", 1);
+  const tagged = addArtist(
+    "Tagged",
+    12,
+    [],
+    [],
+    Array.from({ length: 12 }, () => ["blocked genre"]),
+  );
+  const albumTagged = addArtist("AlbumTagged", 1, [], ["blocked genre"]);
+  const native = addArtist("Native", 3);
+  addDiscoveryFeedback(userId, { action: "block_artist", artistName: "Blocked" });
+  blockTag(userId, "blocked genre");
+  const entry = (track: (typeof seed.tracks)[number], author: string) => ({
+    item_id: store.subsonicId("song", track.identity_key),
+    title: track.title,
+    author,
+    distance: 0.1,
+  });
+  const picks = await buildRadio({
+    userId,
+    seed: { trackIds: [String(seed.tracks[0]!.id)] },
+    exclude: [store.subsonicId("song", seed.tracks[1]!.identity_key)],
+    limit: 4,
+    random: seeded(4),
+    similarArtists: async () => [],
+    sonicNeighbors: async () => [
+      entry(seed.tracks[0]!, "Seed"),
+      entry(seed.tracks[1]!, "Seed"),
+      entry(sonic.tracks[0]!, "Sonic"),
+      { ...entry(sonic.tracks[1]!, "Sonic"), item_id: "another-server-id" },
+      entry(blocked.tracks[0]!, "Blocked"),
+      ...tagged.tracks.map((track) => entry(track, "Tagged")),
+      entry(albumTagged.tracks[0]!, "AlbumTagged"),
+      entry(sonic.tracks[0]!, "Sonic"),
+    ],
+  });
+  assert.equal(picks.length, 4);
+  assert.equal(new Set(picks).size, picks.length);
+  assert.ok(sonic.tracks.every((track) => picks.includes(track.id)));
+  assert.ok(picks.filter((id) => native.tracks.some((track) => track.id === id)).length === 2);
+  assert.ok(
+    !picks.some((id) =>
+      [...seed.tracks, ...blocked.tracks, ...tagged.tracks, ...albumTagged.tracks].some(
+        (track) => track.id === id,
+      ),
+    ),
+  );
+});
+
+test("sonic radio timeouts and failures fall back within the radio budget", async () => {
+  const seed = addArtist("Seed", 1, ["rock"]);
+  const native = addArtist("Native", 3, ["rock"]);
+  const options = {
+    userId,
+    seed: { trackIds: [String(seed.tracks[0]!.id)] },
+    limit: 3,
+    random: seeded(2),
+    similarArtists: async () => [],
+  };
+  const failed = await buildRadio({
+    ...options,
+    sonicNeighbors: async () => {
+      throw new Error("offline");
+    },
+  });
+  assert.deepEqual(new Set(failed), new Set(native.tracks.map((track) => track.id)));
+  vi.useFakeTimers();
+  const pending = buildRadio({ ...options, sonicNeighbors: () => new Promise(() => {}) });
+  await vi.advanceTimersByTimeAsync(2500);
+  assert.deepEqual(new Set(await pending), new Set(native.tracks.map((track) => track.id)));
+});
+
+test("recent plays reduce a sonic candidate's selection weight", async () => {
+  const seed = addArtist("Seed", 1);
+  const sonic = addArtist("Sonic", 2);
+  const options = {
+    userId,
+    seed: { trackIds: [String(seed.tracks[0]!.id)] },
+    limit: 1,
+    now: 1_000_000,
+    similarArtists: async () => [],
+    sonicNeighbors: async () =>
+      sonic.tracks.map((track) => ({
+        item_id: store.subsonicId("song", track.identity_key),
+        title: track.title,
+        author: "Sonic",
+        distance: 0.1,
+      })),
+  };
+  db.prepare(
+    "INSERT INTO play_events (user_id, track_id, played_at, title, artist, source, created_at) VALUES (?, ?, ?, 'Sonic 0', 'Sonic', 'aurral', 0)",
+  ).run(userId, String(sonic.tracks[0]!.id), options.now);
+  let recent = 0;
+  for (let n = 0; n < 30; n += 1) {
+    const picks = await buildRadio({ ...options, random: seeded(n + 1) });
+    if (picks[0] === sonic.tracks[0]!.id) recent += 1;
+  }
+  assert.ok(recent < 10, `recent candidate selected ${recent}/30 times`);
 });

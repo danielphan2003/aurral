@@ -3,6 +3,12 @@ import "./offline-guard.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// Audio executables and online fingerprints are covered by isolated mocks.
+process.env.AURRAL_VERIFY_INTEGRITY = "false";
+process.env.AURRAL_VERIFY_FLAC = "false";
+process.env.AURRAL_VERIFY_ACOUSTID = "false";
+process.env.AURRAL_VERIFY_UPGRADE_RECORDING = "false";
+
 const offlineGuard = new URL("./offline-guard.ts", import.meta.url).href;
 if (!process.env.NODE_OPTIONS?.includes(offlineGuard)) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ""} --import=${offlineGuard}`.trim();

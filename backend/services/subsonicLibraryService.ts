@@ -745,13 +745,13 @@ export function getSong(value: string, user?: SubsonicUser) {
   return track?.identityKey ? toSong(library, track) : null;
 }
 
-const radioSeedFor = (parsed: ParsedId | null, artistOnly: boolean): RadioSeed | null => {
+const radioSeedFor = (parsed: ParsedId | null): RadioSeed | null => {
   if (parsed?.kind === "artist") {
     return parsed.key.startsWith("name:artist:")
       ? { artists: [{ name: parsed.key.slice("name:artist:".length) }] }
       : { artists: [{ id: parsed.key }] };
   }
-  if (artistOnly) return null;
+  // Some clients send a song ID to either similar-song endpoint.
   if (parsed?.kind === "song") return { trackIds: [parsed.key] };
   if (parsed?.kind === "album") return { albumIds: [parsed.key] };
   return null;
@@ -759,10 +759,10 @@ const radioSeedFor = (parsed: ParsedId | null, artistOnly: boolean): RadioSeed |
 
 export async function getSimilarSongs(
   value: string,
-  { count, artistOnly = false }: { count?: string; artistOnly?: boolean },
+  { count }: { count?: string; artistOnly?: boolean },
   user: SubsonicUser,
 ) {
-  const seed = radioSeedFor(parseId(value), artistOnly);
+  const seed = radioSeedFor(parseId(value));
   if (!seed) return [];
   const userId = user && user.id > 0 ? user.id : null;
   const trackIds = await buildRadio({ userId, seed, limit: normalizeLimit(count, 50) });
