@@ -275,6 +275,14 @@
   line-height: 1.2;
 }
 
+.player-lyrics--stage .player-lyrics__translation {
+  font-size: var(--aurral-font-lg);
+}
+
+.player-lyrics--stage .is-background .player-lyrics__line {
+  font-size: var(--aurral-font-xl);
+}
+
 .fullscreen-player[data-layout="split"] .player-lyrics--stage .player-lyrics__line {
   font-size: var(--aurral-font-2xl);
 }

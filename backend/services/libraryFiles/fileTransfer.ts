@@ -15,7 +15,7 @@ const LINK_UNSUPPORTED = new Set<string | undefined>([
   "ENOSYS",
   "EMLINK",
 ]);
-const SIDECAR_EXTENSIONS = [".lrc"];
+const SIDECAR_EXTENSIONS = [".ttml", ".elrc", ".lrc", ".txt"];
 export const ALBUM_IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif"]);
 
 async function digest(filePath: string) {

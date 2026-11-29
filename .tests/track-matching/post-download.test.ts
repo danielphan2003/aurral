@@ -4,7 +4,8 @@
 
 import type { IAudioMetadata, ICommonTagsResult } from "music-metadata";
 import { audioMetadata } from "../download/fixtures.ts";
-import { test, afterAll } from "vite-plus/test";
+import { test, afterAll, vi } from "vite-plus/test";
+import * as audioVerify from "../../backend/services/audioVerify.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -79,6 +80,32 @@ function stubParsed(
 function stubParseFile(parsed: IAudioMetadata) {
   return async () => parsed;
 }
+
+test("audio rejections never become review candidates or pass manual selection", async () => {
+  for (const reason of [
+    "corrupt_audio",
+    "fake_lossless",
+    "acoustid_mismatch",
+    "upgrade_recording_mismatch",
+  ] as const) {
+    for (const manualSelection of [false, true]) {
+      const verify = vi.spyOn(audioVerify, "verifyAudio").mockResolvedValueOnce(reason);
+      const result = await validateDownloadedTrackFile({
+        request: GET_LUCKY,
+        filePath: "/staging/08 Get Lucky.flac",
+        options: {
+          manualSelection,
+          parseFile: stubParseFile(stubParsed({ title: "Get Lucky", artist: "Daft Punk" })),
+        },
+      });
+      assert.equal(result.valid, false);
+      assert.equal(result.blocked, false);
+      assert.equal(result.decision, POST_DOWNLOAD_DECISIONS.CONFLICTED);
+      assert.equal(result.reason, reason);
+      verify.mockRestore();
+    }
+  }
+});
 
 test("original album and folder version evidence blocks an unrequested recording", async () => {
   for (const [album, filePath, variant] of [

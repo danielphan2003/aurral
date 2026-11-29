@@ -74,7 +74,7 @@ const IGNORED_ARTICLES = "The El La Los Las Le Les";
 const SUPPORTED_EXTENSIONS = [
   { name: "formPost", versions: [1] },
   { name: "topSongsByArtistId", versions: [1] },
-  { name: "songLyrics", versions: [1] },
+  { name: "songLyrics", versions: [1, 2] },
   { name: "transcodeOffset", versions: [1] },
   { name: "indexBasedQueue", versions: [1] },
 ];
@@ -161,13 +161,15 @@ function renderXmlElement(name: string, value: unknown): string {
     return `<${name}>${escapeXml(value)}</${name}>`;
   }
 
-  const text: unknown = Object.hasOwn(value, "value") ? Reflect.get(value, "value") : null;
+  const text: unknown =
+    name !== "cueLine" && Object.hasOwn(value, "value") ? Reflect.get(value, "value") : null;
   const attributes = [];
   const children = [];
   for (const [key, entry] of Object.entries(value)) {
-    if (XML_OMIT_FIELDS.has(key) || key === "value") continue;
+    if (XML_OMIT_FIELDS.has(key) || (key === "value" && name !== "cueLine")) continue;
     if (entry == null || entry === undefined) continue;
-    if (typeof entry === "object") children.push(renderXmlElement(key, entry));
+    if (typeof entry === "object")
+      children.push(renderXmlElement(key === "agents" ? "agent" : key, entry));
     else attributes.push(`${key}="${escapeXml(entry)}"`);
   }
   const opening = `<${name}${attributes.length ? ` ${attributes.join(" ")}` : ""}>`;
@@ -661,7 +663,13 @@ async function handleSubsonicRequest(c: Context<AppEnv>, requestedMethod: string
     const id = getParameter(params, "id");
     if (!id) return fail(10, "Required parameter is missing: id");
     return ok({
-      lyricsList: { structuredLyrics: await getLyricsBySongId(id, user) },
+      lyricsList: {
+        structuredLyrics: await getLyricsBySongId(
+          id,
+          user,
+          ["true", "1"].includes(getParameter(params, "enhanced")),
+        ),
+      },
     });
   }
   if (method === "getlyrics") {

@@ -42,6 +42,8 @@ import { isRequestedYoutubeAlbum, readYoutubeFile } from "./youtubeEvidence.ts";
 import { scoreTextMatch } from "../providers/metadataRanking.ts";
 import { validateParsedQuality } from "../qualityProfile.ts";
 import { logger } from "../logger.ts";
+import { verifyAudio } from "../audioVerify.ts";
+import { downloadTracker } from "../downloadJobs/downloadTracker.ts";
 
 export const POST_DOWNLOAD_DECISIONS = {
   VERIFIED: "VERIFIED",
@@ -324,6 +326,29 @@ export async function validateDownloadedTrackFile({
       filePath,
       quality: quality.quality,
       actual: { tags: actual, durationMs: actualDurationMs },
+      actualDurationMs,
+      parsedTags: actual,
+    };
+  }
+
+  const audioRejection = await verifyAudio({
+    filePath,
+    title: trackRequest.trackName ?? "",
+    artist: trackRequest.artistName ?? "",
+    durationMs: trackRequest.durationMs,
+    existingPath:
+      trackRequest.upgradeForJobId && !trackRequest.manualReplacementSearch
+        ? downloadTracker.getJob(trackRequest.upgradeForJobId)?.finalPath
+        : null,
+  });
+  if (audioRejection) {
+    return {
+      decision: POST_DOWNLOAD_DECISIONS.CONFLICTED,
+      valid: false,
+      blocked: false,
+      reason: audioRejection,
+      filePath,
+      quality: quality.quality,
       actualDurationMs,
       parsedTags: actual,
     };

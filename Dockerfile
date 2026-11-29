@@ -49,6 +49,10 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     fonts-dejavu-core \
     fonts-noto-color-emoji \
     python3 \
+    python3-venv \
+    flac \
+    libchromaprint-tools \
+    rsgain \
     ca-certificates \
     libjemalloc2 \
     tini \
@@ -61,13 +65,43 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 ENV LD_PRELOAD=libjemalloc.so.2 \
     MALLOC_CONF=background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:1000
 
+ADD --checksum=sha256:8ef978afa6138b266fd53d3d848f0438f7e10c78766e45f82d679e00504cdab7 \
+    https://github.com/FraysKosher/flac-verifier/archive/55dd14ab08988c34f6f163cf5bb0c6119ec7df73.tar.gz /tmp/fv.tar.gz
+RUN python3 -m venv /opt/audio-tools/venv \
+    && /opt/audio-tools/venv/bin/pip install --no-cache-dir \
+        numpy==2.2.6 scipy==1.15.3 soundfile==0.13.1 mutagen==1.47.0 pillow==12.3.0 \
+        pykakasi==2.3.0 pypinyin==0.55.0 korean-romanizer==0.28.0 \
+        opencc-python-reimplemented==0.1.7 fugashi==1.5.2 unidic-lite==1.0.8 jaconv==0.5.0 \
+    && /opt/audio-tools/venv/bin/pip install --no-cache-dir --no-deps cutlet==0.5.2 \
+    && SITE_DIR=$(/opt/audio-tools/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))') \
+    && printf '%s\n' \
+        'import jaconv' \
+        'def zen_to_han(text, kana=True, digit=True, ascii=True):' \
+        '    return jaconv.z2h(text, kana=kana, digit=digit, ascii=ascii)' \
+        'def han_to_zen(text, kana=True, digit=True, ascii=True):' \
+        '    return jaconv.h2z(text, kana=kana, digit=digit, ascii=ascii)' \
+        > "${SITE_DIR}/mojimoji.py" \
+    && /opt/audio-tools/venv/bin/python -c 'import cutlet; assert cutlet.Cutlet().romaji("東京").lower() == "tokyo"' \
+    && mkdir /opt/flac-verifier \
+    && tar -xzf /tmp/fv.tar.gz -C /opt/flac-verifier --strip-components=1 \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/LICENSE \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/motor_flac.py \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/_motor_bits.py \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/_motor_cache.py \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/_motor_espectral.py \
+        flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/_motor_veredicto.py \
+    && rm /tmp/fv.tar.gz \
+    && chmod -R a+rX /opt/audio-tools /opt/flac-verifier
+ENV FLAC_VERIFIER_CACHE_DIR=/tmp/fv-cache HOME=/tmp
+
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=cloudflared /usr/local/bin/cloudflared /usr/local/bin/
 
 ADD --chmod=755 --checksum=sha256:e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256 \
     https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp \
     /usr/local/bin/yt-dlp
-RUN yt-dlp --version && ffmpeg -version && ffprobe -version && cloudflared --version
+RUN yt-dlp --version && ffmpeg -version && ffprobe -version && cloudflared --version \
+    && flac --version && fpcalc -version && rsgain --version
 
 COPY package.json ./
 COPY backend/package.json ./backend/

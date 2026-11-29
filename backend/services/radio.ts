@@ -4,6 +4,8 @@ import * as musicData from "./musicDataSource/index.ts";
 import { isSameArtist, matchesArtistKeys } from "../../lib/artistMatch.ts";
 import { getBlockedArtistKeys } from "./discovery/feedback.ts";
 import { getBlockedTagKeys, hasBlockedTag } from "./discovery/blockedTags.ts";
+import { getSonicNeighbors, type AudioMuseTrack } from "./audioMuseClient.ts";
+import { subsonicId } from "./libraryMediaStore.ts";
 
 export type RadioArtistRef = { id?: string | null; mbid?: string | null; name?: string | null };
 
@@ -23,6 +25,7 @@ type RadioOptions = {
   random?: () => number;
   now?: number;
   similarArtists?: (artist: RadioArtistRef) => Promise<SimilarArtist[]>;
+  sonicNeighbors?: typeof getSonicNeighbors;
 };
 
 type ArtistRow = Pick<LibraryArtistsRow, "id" | "name" | "mbid">;
@@ -305,6 +308,49 @@ const CANDIDATE_FROM = `
     WHERE media.track_id = track.id AND media.available = 1
   )`;
 
+async function sonicTracks(trackIds: number[], limit: number, neighbors: typeof getSonicNeighbors) {
+  if (neighbors === getSonicNeighbors && !process.env.AUDIOMUSE_URL?.trim()) return [];
+  if (!trackIds.length) return [];
+  const seed = db
+    .prepare<[number], { identityKey: string; title: string; artist: string }>(
+      "SELECT identity_key AS identityKey, title, coalesce(artist_name, '') AS artist FROM library_tracks WHERE id = ?",
+    )
+    .get(trackIds[0]!);
+  if (!seed) return [];
+  const hits = await withinBudget(
+    neighbors({ ...seed, itemId: subsonicId("song", seed.identityKey) }, limit * 2),
+    [] as AudioMuseTrack[],
+  );
+  if (!hits.length) return [];
+  const keys = hits.flatMap((hit) => {
+    if (!hit.item_id?.startsWith("song:")) return [];
+    try {
+      return [decodeURIComponent(hit.item_id.slice(5))];
+    } catch {
+      return [];
+    }
+  });
+  const titles = uniqueText(hits.map((hit) => hit.title));
+  const rows = db
+    .prepare<unknown[], Candidate & { title: string; artist: string }>(
+      `SELECT ${CANDIDATE_COLUMNS}, track.title, coalesce(track.artist_name, artist.name) AS artist
+     ${CANDIDATE_FROM} AND (track.identity_key IN (${placeholders(keys)})
+       OR lower(track.title) IN (${lowerPlaceholders(titles)})) GROUP BY track.id`,
+    )
+    .all(...keys, ...titles);
+  const found = new Map<number, Candidate>();
+  for (const hit of hits) {
+    const matches = rows.filter(
+      (row) =>
+        subsonicId("song", row.trackKey) === hit.item_id ||
+        (row.title.toLowerCase() === hit.title.toLowerCase() &&
+          row.artist.toLowerCase() === hit.author.toLowerCase()),
+    );
+    for (const row of matches) found.set(row.trackId, row);
+  }
+  return [...found.values()];
+}
+
 function candidateTracks(artistIds: number[], wholeCatalogIds: number[], genres: string[]) {
   if (!artistIds.length) return [];
   return db
@@ -330,6 +376,25 @@ function fallbackTracks(limit: number, skipArtistIds: Set<number>) {
        GROUP BY track.id ORDER BY random() LIMIT ?`,
     )
     .all(...skip, limit);
+}
+
+function withoutBlockedTrackTags(candidates: Candidate[], userId: number | null) {
+  const blocked = getBlockedTagKeys(userId);
+  if (!blocked.size || !candidates.length) return candidates;
+  const ids = candidates.map((candidate) => candidate.trackId);
+  const rows = db
+    .prepare<number[], { trackId: number; name: string }>(
+      `SELECT link.track_id AS trackId, genres.name
+     FROM library_album_tracks AS link JOIN library_entity_genres AS genres
+       ON (genres.entity_kind = 'tracks' AND genres.entity_id = link.track_id)
+         OR (genres.entity_kind = 'albums' AND genres.entity_id = link.album_id)
+     WHERE link.track_id IN (${placeholders(ids)})`,
+    )
+    .all(...ids);
+  const denied = new Set(
+    rows.filter((row) => hasBlockedTag([row.name], blocked)).map((row) => row.trackId),
+  );
+  return candidates.filter((candidate) => !denied.has(candidate.trackId));
 }
 
 function listeningSignals(userId: number | null, now: number) {
@@ -439,6 +504,7 @@ export async function buildRadio({
   random = Math.random,
   now = Date.now(),
   similarArtists = defaultSimilarArtists,
+  sonicNeighbors = getSonicNeighbors,
 }: RadioOptions) {
   const size = Math.max(1, Math.min(MAX_LIMIT, Math.floor(limit) || DEFAULT_LIMIT));
   const resolved = resolveSeed(seed);
@@ -450,32 +516,62 @@ export async function buildRadio({
   ];
 
   const scores = genreArtistScores(resolved.genres);
-  const similar = await similarArtistScores(similarSeeds, similarArtists);
+  const [similar, sonic] = await Promise.all([
+    similarArtistScores(similarSeeds, similarArtists),
+    sonicTracks(resolved.trackIds, size, sonicNeighbors),
+  ]);
   for (const [artistId, score] of similar) {
     scores.set(artistId, Math.max(scores.get(artistId) ?? 0, score));
   }
   for (const artistId of seedArtistIds) scores.set(artistId, 1);
-  const blocked = withoutBlockedArtists(scores, seedArtistIds, userId);
+  for (const candidate of sonic) {
+    if (!scores.has(candidate.artistId)) scores.set(candidate.artistId, 1);
+  }
+  const blockExemptions = sonic.length ? new Set<number>() : seedArtistIds;
+  const blocked = withoutBlockedArtists(scores, blockExemptions, userId);
 
   const excluded = new Set([...positiveIds(exclude), ...resolved.trackIds]);
+  const excludedKeys = new Set(
+    exclude.flatMap((id) => {
+      try {
+        return [id.startsWith("song:") ? decodeURIComponent(id.slice(5)) : id];
+      } catch {
+        return [];
+      }
+    }),
+  );
+  const isExcluded = (candidate: Candidate) =>
+    excluded.has(candidate.trackId) || excludedKeys.has(candidate.trackKey);
   const wholeCatalog = (artistId: number) => seedArtistIds.has(artistId) || similar.has(artistId);
   const genreOnly = [...scores.keys()].filter((artistId) => !wholeCatalog(artistId));
   const pool = candidateTracks(
     [...scores.keys()],
     [...scores.keys()].filter(wholeCatalog),
     resolved.genres,
-  ).filter((candidate) => !excluded.has(candidate.trackId));
-  if (pool.length < size * 2) {
-    const known = new Set(pool.map((candidate) => candidate.trackId));
-    for (const candidate of fallbackTracks(size * 4, new Set([...blocked, ...genreOnly]))) {
-      if (excluded.has(candidate.trackId) || known.has(candidate.trackId)) continue;
+  ).filter((candidate) => !isExcluded(candidate));
+  const sonicIds = new Set(sonic.map((candidate) => candidate.trackId));
+  const knownPool = new Set(pool.map((candidate) => candidate.trackId));
+  for (const candidate of sonic) {
+    if (!scores.has(candidate.artistId)) continue;
+    if (!isExcluded(candidate) && !knownPool.has(candidate.trackId)) {
+      pool.push(candidate);
+      knownPool.add(candidate.trackId);
+    }
+  }
+  const eligiblePool = sonic.length ? withoutBlockedTrackTags(pool, userId) : pool;
+  if (eligiblePool.length < size * 2) {
+    const known = new Set(eligiblePool.map((candidate) => candidate.trackId));
+    const fallback = fallbackTracks(size * 4, new Set([...blocked, ...genreOnly]));
+    const eligibleFallback = sonic.length ? withoutBlockedTrackTags(fallback, userId) : fallback;
+    for (const candidate of eligibleFallback) {
+      if (isExcluded(candidate) || known.has(candidate.trackId)) continue;
       if (!scores.has(candidate.artistId)) scores.set(candidate.artistId, FALLBACK_SCORE);
       known.add(candidate.trackId);
-      pool.push(candidate);
+      eligiblePool.push(candidate);
     }
-    withoutBlockedArtists(scores, seedArtistIds, userId);
+    withoutBlockedArtists(scores, blockExemptions, userId);
   }
-  const candidates = pool.filter((candidate) => scores.has(candidate.artistId));
+  const candidates = eligiblePool.filter((candidate) => scores.has(candidate.artistId));
 
   const tracksPerArtist = new Map<number, number>();
   for (const candidate of candidates) {
@@ -489,7 +585,17 @@ export async function buildRadio({
       (signals.recent.has(candidate.trackId) ? RECENT_PENALTY : 1)) /
     Math.sqrt(tracksPerArtist.get(candidate.artistId) ?? 1);
 
-  return choose(candidates, weightOf, seedArtistIds, size, random).map(
-    (candidate) => candidate.trackId,
-  );
+  const sonicCandidates = candidates.filter((candidate) => sonicIds.has(candidate.trackId));
+  const sonicPicks = choose(sonicCandidates, weightOf, seedArtistIds, size, random);
+  const picks = [
+    ...sonicPicks,
+    ...choose(
+      candidates.filter((candidate) => !sonicIds.has(candidate.trackId)),
+      weightOf,
+      seedArtistIds,
+      size - sonicPicks.length,
+      random,
+    ),
+  ];
+  return picks.map((candidate) => candidate.trackId);
 }

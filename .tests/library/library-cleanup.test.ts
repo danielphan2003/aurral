@@ -173,7 +173,8 @@ test("rename gives a file Aurral's name and keeps its Library row, jobs, and lyr
     title: "Song",
     track: "3",
   });
-  await writeFile(path.join(root, "odd folder", "track.lrc"), "[00:00.00]la");
+  for (const extension of ["ttml", "elrc", "lrc", "txt"])
+    await writeFile(path.join(root, "odd folder", `track.${extension}`), "Lyrics");
   await scanMusicRoot({ rootPath: root, source: "aurral" });
   const before = mediaAt(oldPath);
   const jobId = downloadTracker.addJob(
@@ -193,10 +194,14 @@ test("rename gives a file Aurral's name and keeps its Library row, jobs, and lyr
   assert.equal(items[0]?.status, "done");
   assert.equal(await exists(newPath), true);
   assert.equal(await exists(path.join(root, "odd folder")), false);
-  assert.equal(
-    await readFile(path.join(root, "Rename Artist", "Rename Album", "03 - Song.lrc"), "utf8"),
-    "[00:00.00]la",
-  );
+  for (const extension of ["ttml", "elrc", "lrc", "txt"])
+    assert.equal(
+      await readFile(
+        path.join(root, "Rename Artist", "Rename Album", `03 - Song.${extension}`),
+        "utf8",
+      ),
+      "Lyrics",
+    );
   assert.equal(mediaAt(newPath)?.id, requireValue(before).id);
   assert.equal(requireValue(downloadTracker.getJob(jobId)).finalPath, newPath);
 });

@@ -5,10 +5,9 @@ import type { RequestUser } from "../middleware/requestUser.ts";
 import { asAppError } from "../../lib/errors.ts";
 import { getSong, resolveStreamPath } from "./subsonicLibraryService.ts";
 import { lrclibGetLyrics } from "./apiClients/lrclib.ts";
+import { parseTextLyrics, parseTtml, type ParsedLyrics, type Lyrics } from "./lyricsParser.ts";
 import { libraryFolderOwner } from "./libraryFolders.ts";
 
-type LyricLine = { start?: number; value: string };
-type Lyrics = { lang: string; synced: boolean; offset?: number; line: LyricLine[] };
 type LyricsLookup = {
   filePath?: string | null;
   artist: string;
@@ -17,64 +16,39 @@ type LyricsLookup = {
   durationSec?: number | null;
 };
 
-function textLyrics(text: string | undefined): Omit<Lyrics, "lang"> | null {
-  const lines = String(text || "")
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/);
-  const timed = [];
-  let offset = 0;
-  for (const line of lines) {
-    const offsetTag = /\[offset:([+-]?\d+)\]/i.exec(line);
-    if (offsetTag) offset = Number(offsetTag[1]);
-    const timestamps = [...line.matchAll(/\[(\d+):([0-5]\d)(?:\.(\d{1,3}))?\]/g)];
-    const value = line.replace(/\[(\d+):([0-5]\d)(?:\.(\d{1,3}))?\]/g, "").trim();
-    for (const match of timestamps) {
-      timed.push({
-        start:
-          (Number(match[1]) * 60 + Number(match[2])) * 1000 +
-          Number((match[3] || "").padEnd(3, "0")),
-        value,
-      });
-    }
-  }
-  if (timed.length) {
-    return { synced: true, offset, line: timed.sort((a, b) => a.start - b.start) };
-  }
-  const line = lines
-    .filter((value) => !/^\s*\[[a-z]+:.*\]\s*$/i.test(value))
-    .map((value) => ({ value: value.trim() }));
-  while (line.length && !line[0]?.value) line.shift();
-  while (line.length && !line.at(-1)?.value) line.pop();
-  return line.length ? { synced: false, line } : null;
-}
-
-function embeddedLyrics(tag: ILyricsTag): Omit<Lyrics, "lang"> | null {
+function embeddedLyrics(tag: ILyricsTag): ParsedLyrics | null {
   const synchronized = Array.isArray(tag.syncText) ? tag.syncText : [];
   if (synchronized.length) {
     const synced =
       tag.timeStampFormat === 2 &&
       synchronized.every((entry) => Number.isFinite(entry.timestamp) && entry.timestamp! >= 0);
-    const line = synchronized.map((entry) => ({
+    const lines = synchronized.map((entry) => ({
       ...(synced && { start: entry.timestamp }),
       value: entry.text,
     }));
-    if (synced) line.sort((a, b) => a.start! - b.start!);
-    return { synced, line };
+    if (synced) lines.sort((a, b) => a.start! - b.start!);
+    return { synced, lines };
   }
-  return textLyrics(tag.text);
+  return parseTextLyrics(tag.text);
 }
 
 const sidecarPathOf = (filePath: string) =>
   path.join(path.dirname(filePath), `${path.parse(filePath).name}.lrc`);
 
-async function localLyrics(filePath: string): Promise<Lyrics[]> {
-  const sidecarPath = sidecarPathOf(filePath);
-  try {
-    const lyrics = textLyrics(await readFile(sidecarPath, "utf8"));
-    if (lyrics) return [{ lang: "und", ...lyrics }];
-  } catch (error) {
-    const code = asAppError(error)?.code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+async function localLyrics(filePath: string) {
+  const base = path.join(path.dirname(filePath), path.parse(filePath).name);
+  for (const extension of [".ttml", ".elrc", ".lrc", ".txt"]) {
+    try {
+      const text = await readFile(`${base}${extension}`, "utf8");
+      const lyrics =
+        extension === ".ttml"
+          ? parseTtml(text)
+          : [parseTextLyrics(text, extension === ".txt")].filter((entry) => entry !== null);
+      if (lyrics.length) return lyrics;
+    } catch (error) {
+      const code = asAppError(error)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    }
   }
   return parseFile(filePath, { skipCovers: true })
     .then((metadata) =>
@@ -86,28 +60,93 @@ async function localLyrics(filePath: string): Promise<Lyrics[]> {
     .catch(() => []);
 }
 
-async function findLyrics({ filePath, ...track }: LyricsLookup): Promise<Lyrics[]> {
+async function findLyrics({ filePath, ...track }: LyricsLookup) {
   const local = filePath ? await localLyrics(filePath) : [];
   if (local.length) return local;
-  const online = textLyrics((await lrclibGetLyrics(track)) || "");
-  return online ? [{ lang: "und", ...online }] : [];
+  const online = parseTextLyrics((await lrclibGetLyrics(track)) || "");
+  return online ? [online] : [];
 }
 
-export async function findTrackLyrics(lookup: LyricsLookup) {
+export async function findTrackLyrics(lookup: LyricsLookup): Promise<Lyrics | null> {
   const found = await findLyrics(lookup);
-  const lyrics = found.find((entry) => entry.synced) ?? found[0];
+  const lyrics = found.find((entry) => entry.synced && !entry.kind) ?? found[0];
   if (!lyrics) return null;
   const offset = lyrics.offset ?? 0;
+  const adjust = (time: number | undefined) =>
+    time === undefined ? undefined : Math.max(0, time - offset);
   return {
     synced: lyrics.synced,
-    lines: lyrics.line.map(({ start, value }) => ({
-      start: start === undefined ? undefined : Math.max(0, start - offset),
-      value,
+    ...(lyrics.enhanced && { enhanced: true }),
+    lang: lyrics.lang || "und",
+    lines: lyrics.lines.map((line) => ({
+      ...line,
+      start: adjust(line.start),
+      ...(line.end !== undefined && { end: adjust(line.end) }),
+      ...(line.words && {
+        words: line.words.map((word) => ({
+          ...word,
+          start: adjust(word.start)!,
+          end: adjust(word.end)!,
+        })),
+      }),
     })),
   };
 }
 
-export async function getLyricsBySongId(id: string, user: RequestUser) {
+export function structuredLyrics(entry: ParsedLyrics, enhanced = false) {
+  const cueLine =
+    enhanced && entry.synced
+      ? entry.lines.flatMap((line, index) => {
+          if (!line.words?.length) return [];
+          let cursor = 0;
+          const cue = line.words.flatMap((word) => {
+            const start = line.value.indexOf(word.value, cursor);
+            if (start < 0 || !word.value) return [];
+            cursor = start + word.value.length;
+            return [
+              {
+                start: word.start,
+                end: word.end,
+                value: word.value,
+                byteStart: Buffer.byteLength(line.value.slice(0, start)),
+                byteEnd: Buffer.byteLength(line.value.slice(0, cursor)) - 1,
+              },
+            ];
+          });
+          return [
+            {
+              index,
+              start: line.start,
+              end: line.end,
+              value: line.value,
+              agentId: `${line.agent || "default"}${line.bg ? ":bg" : ""}`,
+              cue,
+            },
+          ];
+        })
+      : [];
+  const ids = [...new Set(cueLine.map((line) => line.agentId))];
+  const main = ids.find((id) => !id.endsWith(":bg")) ?? ids[0];
+  return {
+    lang: entry.lang || "und",
+    synced: entry.synced,
+    ...(entry.offset !== undefined && { offset: entry.offset }),
+    line: entry.lines.map(({ start, value }) => ({
+      ...(start !== undefined && { start }),
+      value,
+    })),
+    ...(enhanced && { kind: entry.kind || "main" }),
+    ...(cueLine.length && {
+      cueLine,
+      agents: ids.map((id) => ({
+        id,
+        role: id === main ? "main" : id.endsWith(":bg") ? "bg" : "voice",
+      })),
+    }),
+  };
+}
+
+export async function getLyricsBySongId(id: string, user: RequestUser, enhanced = false) {
   const song = getSong(id, user);
   const filePath = song && resolveStreamPath(id, user);
   if (!filePath) return [];
@@ -118,11 +157,13 @@ export async function getLyricsBySongId(id: string, user: RequestUser) {
     album: song.album,
     durationSec: song.duration,
   });
-  return lyrics.map((entry) => ({
-    displayArtist: song.artist,
-    displayTitle: song.title,
-    ...entry,
-  }));
+  return lyrics
+    .filter((entry) => enhanced || !entry.kind || entry.kind === "main")
+    .map((entry) => ({
+      displayArtist: song.artist,
+      displayTitle: song.title,
+      ...structuredLyrics(entry, enhanced),
+    }));
 }
 
 // Other players reading the Library (Plex, Jellyfin, Navidrome) only see lyrics in files.
@@ -143,7 +184,7 @@ export async function saveSidecarLyrics(
     album: track.album,
     durationSec,
   });
-  if (!text || !textLyrics(text)) return false;
+  if (!text || !parseTextLyrics(text)) return false;
   try {
     await writeFile(sidecarPathOf(filePath), `${text.trim()}\n`, { flag: "wx" });
   } catch (error) {

@@ -26,20 +26,31 @@ function lyricsLookup(track: PlayerTrack) {
   };
 }
 
-function useActiveLine(lines: { start?: number }[], synced: boolean) {
-  const { getPosition } = useAudioQueue();
+function useActiveLine(lines: { start?: number }[], synced: boolean, enhanced: boolean) {
+  const { getPosition, isPlaying } = useAudioQueue();
   const [active, setActive] = useState(-1);
+  const [pausedPosition, setPausedPosition] = useState(0);
   useEffect(() => {
     if (!synced) return undefined;
     const tick = () => {
       const position = getPosition() * 1000;
+      if (!isPlaying) setPausedPosition(position);
       setActive(lines.findLastIndex((line) => (line.start ?? 0) <= position));
     };
     tick();
+    if (enhanced && isPlaying) {
+      let frame = 0;
+      const animate = () => {
+        tick();
+        frame = requestAnimationFrame(animate);
+      };
+      frame = requestAnimationFrame(animate);
+      return () => cancelAnimationFrame(frame);
+    }
     const interval = window.setInterval(tick, TICK_MS);
     return () => window.clearInterval(interval);
-  }, [getPosition, lines, synced]);
-  return [active, setActive] as const;
+  }, [getPosition, isPlaying, lines, synced, enhanced]);
+  return [active, setActive, pausedPosition] as const;
 }
 
 export function useTrackLyrics(track: PlayerTrack) {
@@ -53,8 +64,64 @@ export function useTrackLyrics(track: PlayerTrack) {
   const lyrics = lyricsQuery.data?.lyrics;
   const lines = lyrics?.lines ?? [];
   const synced = lyrics?.synced === true;
-  const [active, setActive] = useActiveLine(lines, synced);
-  return { lookup, lyricsQuery, lines, synced, active, setActive };
+  const [active, setActive, pausedPosition] = useActiveLine(
+    lines,
+    synced,
+    lyrics?.enhanced === true,
+  );
+  return { lookup, lyricsQuery, lines, synced, active, setActive, pausedPosition };
+}
+
+type Line = ReturnType<typeof useTrackLyrics>["lines"][number];
+
+export function LyricText({
+  line,
+  state,
+  pausedPosition,
+}: {
+  line: Line;
+  state: "active" | "past" | "upcoming";
+  pausedPosition?: number;
+}) {
+  const { getPosition, isPlaying } = useAudioQueue();
+  const textRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const elements = textRef.current?.querySelectorAll<HTMLElement>("[data-word]");
+    if (!elements || !line.words?.length) return undefined;
+    const words = line.words;
+    let frame = 0;
+    const update = () => {
+      const position = getPosition() * 1000;
+      elements.forEach((element, index) => {
+        const word = words[index]!;
+        const progress = Math.max(
+          0,
+          Math.min(1, (position - word.start) / Math.max(1, word.end - word.start)),
+        );
+        element.style.setProperty("--word-progress", `${progress * 100}%`);
+        element.dataset.state = progress >= 1 ? "past" : progress > 0 ? "active" : "upcoming";
+      });
+      const overlapping = position >= words[0]!.start && position < words.at(-1)!.end;
+      if (isPlaying && (state === "active" || overlapping)) frame = requestAnimationFrame(update);
+    };
+    update();
+    return () => cancelAnimationFrame(frame);
+  }, [getPosition, isPlaying, line.words, state, pausedPosition]);
+  const secondary = line.translation || line.pronunciation;
+  return (
+    <span className="player-lyrics__text">
+      <span ref={textRef}>
+        {line.words?.length
+          ? line.words.map((word, index) => (
+              <span key={index} className="player-lyrics__word" data-word={index}>
+                {word.value}
+              </span>
+            ))
+          : line.value || "♪"}
+      </span>
+      {secondary ? <span className="player-lyrics__translation">{secondary}</span> : null}
+    </span>
+  );
 }
 
 export default function PlayerLyrics({
@@ -65,7 +132,8 @@ export default function PlayerLyrics({
   variant: "panel" | "sheet" | "stage";
 }) {
   const { seek } = useAudioQueue();
-  const { lookup, lyricsQuery, lines, synced, active, setActive } = useTrackLyrics(track);
+  const { lookup, lyricsQuery, lines, synced, active, setActive, pausedPosition } =
+    useTrackLyrics(track);
   const listRef = useRef<HTMLOListElement>(null);
   const manualScrollAt = useRef(0);
 
@@ -81,6 +149,7 @@ export default function PlayerLyrics({
   }, [active]);
 
   const className = `player-lyrics player-lyrics--${variant}`;
+  const agents = [...new Set(lines.map((line) => line.agent).filter(Boolean))];
 
   if (lyricsQuery.isPending) {
     return (
@@ -115,7 +184,9 @@ export default function PlayerLyrics({
           icon={<Mic />}
           title="No lyrics found"
           message={
-            lookup.libraryTrackId ? "Add a .lrc file next to the track to use your own." : null
+            lookup.libraryTrackId
+              ? "Add a .ttml, .elrc, or .lrc file next to the track to use your own."
+              : null
           }
         />
       </div>
@@ -135,17 +206,20 @@ export default function PlayerLyrics({
       onTouchMove={holdAutoScroll}
     >
       {lines.map((line, index) => {
-        const text = line.value || "♪";
         if (!synced) {
           return (
             <li key={index} className="player-lyrics__line">
-              {text}
+              <LyricText line={line} state="upcoming" />
             </li>
           );
         }
         const state = index === active ? " is-active" : index < active ? " is-past" : "";
         return (
-          <li key={index} data-line={index}>
+          <li
+            key={index}
+            data-line={index}
+            className={`${line.bg ? "is-background" : ""}${agents.length > 1 && line.agent && agents.indexOf(line.agent) % 2 === 1 ? " is-duet-alternate" : ""}`}
+          >
             <button
               type="button"
               className={`player-lyrics__line${state}`}
@@ -156,7 +230,11 @@ export default function PlayerLyrics({
                 setActive(index);
               }}
             >
-              {text}
+              <LyricText
+                pausedPosition={pausedPosition}
+                line={line}
+                state={index === active ? "active" : index < active ? "past" : "upcoming"}
+              />
             </button>
           </li>
         );

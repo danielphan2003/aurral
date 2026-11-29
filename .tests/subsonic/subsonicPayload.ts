@@ -1,3 +1,5 @@
+import type { structuredLyrics } from "../../backend/services/lyricsService.ts";
+
 export type SubsonicEntry = {
   id: string;
   name: string;
@@ -56,11 +58,7 @@ export type SubsonicPayload = {
   artistInfo2: { similarArtist: SubsonicEntry[]; largeImageUrl: string };
   lyrics: { value: string };
   lyricsList: {
-    structuredLyrics: {
-      lang: string;
-      synced: boolean;
-      line: { value: string; start?: number }[];
-    }[];
+    structuredLyrics: ReturnType<typeof structuredLyrics>[];
   };
   [key: string]: unknown;
 };
