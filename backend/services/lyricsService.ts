@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseFile, type ILyricsTag } from "music-metadata";
 import type { RequestUser } from "../middleware/requestUser.ts";
@@ -6,6 +6,7 @@ import { asAppError } from "../../lib/errors.ts";
 import { getSong, resolveStreamPath } from "./subsonicLibraryService.ts";
 import { lrclibGetLyrics } from "./apiClients/lrclib.ts";
 import { parseTextLyrics, parseTtml, type ParsedLyrics, type Lyrics } from "./lyricsParser.ts";
+import { libraryFolderOwner } from "./libraryFolders.ts";
 
 type LyricsLookup = {
   filePath?: string | null;
@@ -30,6 +31,9 @@ function embeddedLyrics(tag: ILyricsTag): ParsedLyrics | null {
   }
   return parseTextLyrics(tag.text);
 }
+
+const sidecarPathOf = (filePath: string) =>
+  path.join(path.dirname(filePath), `${path.parse(filePath).name}.lrc`);
 
 async function localLyrics(filePath: string) {
   const base = path.join(path.dirname(filePath), path.parse(filePath).name);
@@ -160,4 +164,32 @@ export async function getLyricsBySongId(id: string, user: RequestUser, enhanced 
       displayTitle: song.title,
       ...structuredLyrics(entry, enhanced),
     }));
+}
+
+// Other players reading the Library (Plex, Jellyfin, Navidrome) only see lyrics in files.
+// A plugin can file a download in a read-only folder, which Aurral never writes to.
+export async function saveSidecarLyrics(
+  filePath: string,
+  track: { artist?: string | null; title?: string | null; album?: string | null },
+) {
+  if (!track.artist?.trim() || !track.title?.trim()) return false;
+  if (libraryFolderOwner(filePath) !== "aurral") return false;
+  if ((await localLyrics(filePath)).length) return false;
+  const durationSec = await parseFile(filePath, { duration: true, skipCovers: true })
+    .then((metadata) => metadata.format.duration ?? null)
+    .catch(() => null);
+  const text = await lrclibGetLyrics({
+    artist: track.artist,
+    title: track.title,
+    album: track.album,
+    durationSec,
+  });
+  if (!text || !parseTextLyrics(text)) return false;
+  try {
+    await writeFile(sidecarPathOf(filePath), `${text.trim()}\n`, { flag: "wx" });
+  } catch (error) {
+    if (asAppError(error)?.code === "EEXIST") return false;
+    throw error;
+  }
+  return true;
 }
