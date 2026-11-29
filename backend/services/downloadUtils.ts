@@ -272,6 +272,19 @@ async function copyDownloadedFile(from: string, to: string) {
   });
 }
 
+async function removeImportedSource(sourcePath: string) {
+  // The copy is already in place. Failing here would retry the import and
+  // add the same file again beside it, so a source Aurral may not delete,
+  // as in a download client's folder owned by another user, stays behind.
+  await fs.rm(sourcePath, { force: true }).catch((error: unknown) => {
+    logger.warn(
+      "downloads",
+      "Imported a download but could not remove the original from the download folder. Check that Aurral may delete files there.",
+      { sourcePath, reason: safeLogDiagnostic(error) },
+    );
+  });
+}
+
 export async function commitDownloadedFile(
   sourcePath: string,
   targetPath: string,
@@ -282,7 +295,11 @@ export async function commitDownloadedFile(
     return targetPath;
   }
   const resolvedTarget = await resolveAvailableTargetPath(targetPath);
-  if (preserveSource) {
+  const uid = process.getuid?.();
+  // Renaming keeps the downloader's owner, which the tag writer cannot preserve.
+  const copyForOwnership =
+    !preserveSource && uid !== undefined && (await fs.stat(sourcePath)).uid !== uid;
+  if (preserveSource || copyForOwnership) {
     const tempTarget = path.join(
       path.dirname(resolvedTarget),
       `.aurral-import-${process.pid}-${Date.now()}-${path.basename(resolvedTarget)}.tmp`,
@@ -297,6 +314,7 @@ export async function commitDownloadedFile(
     } finally {
       await fs.rm(tempTarget, { force: true }).catch(() => {});
     }
+    if (!preserveSource) await removeImportedSource(sourcePath);
     return resolvedTarget;
   }
   try {
@@ -318,16 +336,7 @@ export async function commitDownloadedFile(
     } finally {
       await fs.rm(tempTarget, { force: true }).catch(() => {});
     }
-    // The copy is already in place. Failing here would retry the import and
-    // add the same file again beside it, so a source Aurral may not delete,
-    // as in a download client's folder owned by another user, stays behind.
-    await fs.rm(sourcePath, { force: true }).catch((error: unknown) => {
-      logger.warn(
-        "downloads",
-        "Imported a download but could not remove the original from the download folder. Check that Aurral may delete files there.",
-        { sourcePath, reason: safeLogDiagnostic(error) },
-      );
-    });
+    await removeImportedSource(sourcePath);
   }
   return resolvedTarget;
 }

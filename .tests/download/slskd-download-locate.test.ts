@@ -196,6 +196,26 @@ test("commitDownloadedFile copies to a share that refuses chmod", async (t: impo
   ]);
 });
 
+test("commitDownloadedFile copies foreign-owned downloads so tags can be replaced", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-owner-"));
+  t.onTestFinished(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  if (!process.getuid) return;
+  const source = path.join(root, "source.flac");
+  const target = path.join(root, "library", "track.flac");
+  await fs.writeFile(source, "downloaded-audio");
+  const original = await fs.stat(source);
+  vi.spyOn(process, "getuid").mockReturnValue(original.uid + 1);
+
+  assert.equal(await commitDownloadedFile(source, target), target);
+  const imported = await fs.stat(target);
+  assert.notEqual(imported.ino, original.ino);
+  assert.equal(await fs.readFile(target, "utf8"), "downloaded-audio");
+  assert.equal(existsSync(source), false);
+});
+
 test("commitDownloadedFile can preserve a shared source for another consumer", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "aurral-import-shared-"));
   const source = path.join(root, "usenet", "Track.flac");
