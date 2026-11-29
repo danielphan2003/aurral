@@ -73,6 +73,15 @@ RUN python3 -m venv /opt/audio-tools/venv \
         pykakasi==2.3.0 pypinyin==0.55.0 korean-romanizer==0.28.0 \
         opencc-python-reimplemented==0.1.7 fugashi==1.5.2 unidic-lite==1.0.8 jaconv==0.5.0 \
     && /opt/audio-tools/venv/bin/pip install --no-cache-dir --no-deps cutlet==0.5.2 \
+    && SITE_DIR=$(/opt/audio-tools/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))') \
+    && printf '%s\n' \
+        'import jaconv' \
+        'def zen_to_han(text, kana=True, digit=True, ascii=True):' \
+        '    return jaconv.z2h(text, kana=kana, digit=digit, ascii=ascii)' \
+        'def han_to_zen(text, kana=True, digit=True, ascii=True):' \
+        '    return jaconv.h2z(text, kana=kana, digit=digit, ascii=ascii)' \
+        > "${SITE_DIR}/mojimoji.py" \
+    && /opt/audio-tools/venv/bin/python -c 'import cutlet; assert cutlet.Cutlet().romaji("東京").lower() == "tokyo"' \
     && mkdir /opt/flac-verifier \
     && tar -xzf /tmp/fv.tar.gz -C /opt/flac-verifier --strip-components=1 \
         flac-verifier-55dd14ab08988c34f6f163cf5bb0c6119ec7df73/LICENSE \

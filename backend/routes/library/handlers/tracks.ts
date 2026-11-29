@@ -185,7 +185,8 @@ export default new Hono<AppEnv>()
            ), 0) AS max_rating,
            (
              SELECT COUNT(*) FROM play_events AS pe
-             WHERE pe.track_id = track.id
+             WHERE pe.track_id = CAST(track.id AS TEXT)
+                OR pe.track_id = 'song:' || track.identity_key
                 OR (track.mbid IS NOT NULL AND pe.track_mbid = track.mbid)
            ) AS play_count
          FROM library_media_files AS media

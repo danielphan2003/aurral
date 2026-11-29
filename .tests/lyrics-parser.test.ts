@@ -148,3 +148,33 @@ test("enhanced Subsonic cues use inclusive UTF-8 byte offsets and clean plain li
         cue.value,
       );
 });
+
+test("TTML inline x-translation and x-roman spans emit Subsonic layers", () => {
+  const inlineTtml = `<tt xml:lang="ja" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+    <body><div>
+      <p begin="1s" end="3s">
+        <span begin="1s" end="3s">東京</span>
+        <span ttm:role="x-translation" xml:lang="en">Tokyo</span>
+        <span ttm:role="x-translation" xml:lang="fr">Tokyo FR</span>
+        <span ttm:role="x-roman" xml:lang="ja-Latn">Tokyo</span>
+      </p>
+    </div></body>
+  </tt>`;
+  const parsed = parseTtml(inlineTtml);
+  assert.equal(parsed.length, 4);
+  const [main, enTranslation, frTranslation, pronunciation] = parsed;
+  assert.equal(main?.lines[0]?.translation, "Tokyo");
+  assert.equal(main?.lines[0]?.pronunciation, "Tokyo");
+  assert.equal(enTranslation?.kind, "translation");
+  assert.equal(enTranslation?.lang, "en");
+  assert.deepEqual(structuredLyrics(enTranslation!, true).kind, "translation");
+  assert.deepEqual(structuredLyrics(enTranslation!, true).line, [{ start: 1000, value: "Tokyo" }]);
+  assert.equal(frTranslation?.kind, "translation");
+  assert.equal(frTranslation?.lang, "fr");
+  assert.deepEqual(structuredLyrics(frTranslation!, true).line, [
+    { start: 1000, value: "Tokyo FR" },
+  ]);
+  assert.equal(pronunciation?.kind, "pronunciation");
+  assert.equal(pronunciation?.lang, "ja-Latn");
+  assert.deepEqual(structuredLyrics(pronunciation!, true).kind, "pronunciation");
+});

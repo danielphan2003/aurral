@@ -111,7 +111,7 @@ beforeAll(() => {
     "INSERT INTO play_events (user_id, track_id, title, artist, album, album_key, track_mbid, played_at, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   ).run(
     regularUser.id,
-    flacTrackId,
+    String(flacTrackId),
     "Lossless Track",
     "QP Artist",
     "QP Album",
@@ -119,6 +119,21 @@ beforeAll(() => {
     "33333333-3333-4333-8333-333333333333",
     Date.now(),
     "web",
+    Date.now(),
+  );
+  // Subsonic scrobbles record song:<identityKey> as track_id and omit track_mbid.
+  db.prepare(
+    "INSERT INTO play_events (user_id, track_id, title, artist, album, album_key, track_mbid, played_at, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    regularUser.id,
+    "song:recording:33333333-3333-4333-8333-333333333333",
+    "Lossless Track",
+    "QP Artist",
+    "QP Album",
+    "qp-album",
+    null,
+    Date.now(),
+    "subsonic",
     Date.now(),
   );
 
@@ -158,7 +173,7 @@ test("quality-policy-snapshot requires admin and reports stars, ratings, and pla
   const flac = payload.tracks.find((t) => t.trackId === flacTrackId);
   const mp3 = payload.tracks.find((t) => t.trackId === mp3TrackId);
   assert.ok(flac && mp3);
-  assert.equal(flac.playCount, 1);
+  assert.equal(flac.playCount, 2);
   assert.equal(mp3.monitored, false);
   assert.equal(mp3.starred, false);
 });

@@ -126,14 +126,20 @@ export function parseTtml(text: string): ParsedLyrics[] {
     if (!root || typeof root === "string") return [];
     const keyed = new Map<string, number>();
     const lines: LyricLine[] = [];
+    const inlineExtras = new Map<
+      string,
+      { lang: string; kind: "translation" | "pronunciation"; lines: LyricLine[] }
+    >();
     const body = descendants(root, "body")[0];
     if (!body) return [];
     for (const p of descendants(body, "p")) {
       const start = parseLyricTimestamp(p.attrs.begin);
       const end = parseLyricTimestamp(p.attrs.end);
       const content = lineContent(p, false);
+      let lineIndex: number | undefined;
       if (content.value) {
-        if (p.attrs.key) keyed.set(p.attrs.key, lines.length);
+        lineIndex = lines.length;
+        if (p.attrs.key) keyed.set(p.attrs.key, lineIndex);
         lines.push({
           ...content,
           ...(start !== undefined && { start }),
@@ -153,13 +159,26 @@ export function parseTtml(text: string): ParsedLyrics[] {
           ...((bg.attrs.agent || p.attrs.agent) && { agent: bg.attrs.agent || p.attrs.agent }),
         });
       }
-      for (const [role, field] of [
-        ["x-translation", "translation"],
-        ["x-roman", "pronunciation"],
-      ] as const) {
-        const inline = descendants(p, "span").find((span) => span.attrs.role === role);
-        const index = p.attrs.key ? keyed.get(p.attrs.key) : undefined;
-        if (inline && index !== undefined) lines[index]![field] = nodeText(inline).trim();
+      if (lineIndex !== undefined) {
+        const source = lines[lineIndex]!;
+        for (const [role, field, kind] of [
+          ["x-translation", "translation", "translation"],
+          ["x-roman", "pronunciation", "pronunciation"],
+        ] as const) {
+          for (const inline of descendants(p, "span").filter((span) => span.attrs.role === role)) {
+            const value = nodeText(inline).trim();
+            if (!value) continue;
+            source[field] ??= value;
+            const lang = inline.attrs.lang || "und";
+            const bucketKey = `${kind}:${lang}`;
+            let bucket = inlineExtras.get(bucketKey);
+            if (!bucket) {
+              bucket = { lang, kind, lines: [] };
+              inlineExtras.set(bucketKey, bucket);
+            }
+            bucket.lines.push({ start: source.start, end: source.end, value });
+          }
+        }
       }
     }
     const extras: ParsedLyrics[] = [];
@@ -186,6 +205,16 @@ export function parseTtml(text: string): ParsedLyrics[] {
             lines: translated,
           });
       }
+    }
+    const metadataKinds = new Set(extras.map((layer) => layer.kind));
+    for (const bucket of inlineExtras.values()) {
+      if (metadataKinds.has(bucket.kind)) continue;
+      extras.push({
+        lang: bucket.lang,
+        kind: bucket.kind,
+        synced: bucket.lines.every((line) => line.start !== undefined),
+        lines: bucket.lines,
+      });
     }
     if (!lines.length) return [];
     const synced = lines.every((line) => line.start !== undefined);

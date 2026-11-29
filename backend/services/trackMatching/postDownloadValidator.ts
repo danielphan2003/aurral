@@ -338,9 +338,10 @@ export async function validateDownloadedTrackFile({
     title: trackRequest.trackName ?? "",
     artist: trackRequest.artistName ?? "",
     durationMs: trackRequest.durationMs,
-    existingPath: trackRequest.upgradeForJobId
-      ? downloadTracker.getJob(trackRequest.upgradeForJobId)?.finalPath
-      : null,
+    existingPath:
+      trackRequest.upgradeForJobId && !trackRequest.manualReplacementSearch
+        ? downloadTracker.getJob(trackRequest.upgradeForJobId)?.finalPath
+        : null,
   });
   if (audioRejection) {
     return {
