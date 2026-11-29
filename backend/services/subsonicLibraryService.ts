@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { RequestUser } from "../middleware/requestUser.ts";
 import { dbOps, userOps } from "../db/helpers/index.ts";
 import { db } from "../config/db-sqlite.ts";
+import { getQualityProfile } from "./qualityProfile.ts";
 import {
   getAlbumStats,
   getLibraryAlbumPage,
@@ -1295,6 +1296,27 @@ export function star(user: SubsonicUser, value: string) {
   return starMany(user, [value]);
 }
 
+const remonitorLossySongStmt = db.prepare<[string]>(
+  `UPDATE library_tracks
+   SET monitored = 1
+   WHERE identity_key = ?
+     AND monitored = 0
+     AND EXISTS (
+       SELECT 1 FROM library_media_files AS media
+       WHERE media.track_id = library_tracks.id
+         AND media.source = 'aurral'
+         AND media.available = 1
+         AND LOWER(COALESCE(media.format, '')) != 'flac'
+     )`,
+);
+
+function promoteStarredSongsForLosslessUpgrade(songKeys: string[]) {
+  if (!songKeys.length || !getQualityProfile().automaticUpgrades) return;
+  for (const key of songKeys) {
+    remonitorLossySongStmt.run(key);
+  }
+}
+
 export async function starMany(
   user: SubsonicUser,
   values: string[],
@@ -1341,6 +1363,9 @@ export async function starMany(
     if (changed) touchStars(user.id);
   });
   addStars();
+  promoteStarredSongsForLosslessUpgrade(
+    parsed.flatMap((target) => (target.kind === "song" ? [target.key] : [])),
+  );
   return true;
 }
 
@@ -1405,6 +1430,9 @@ export function setRating(user: SubsonicUser, value: string, rating: number) {
       : deleteRatingStmt.run(user.id, row.entity_kind, row.entity_key).changes;
     if (changes) touchStars(user.id);
   })();
+  if (row.entity_kind === "song" && rating >= 4) {
+    promoteStarredSongsForLosslessUpgrade([row.entity_key]);
+  }
   return true;
 }
 
@@ -1437,6 +1465,9 @@ export function restoreStars(user: SubsonicUser, entries: unknown) {
     if (changed) touchStars(user.id);
   });
   addStars();
+  promoteStarredSongsForLosslessUpgrade(
+    restorable.flatMap(({ target }) => (target.kind === "song" ? [target.key] : [])),
+  );
   return true;
 }
 

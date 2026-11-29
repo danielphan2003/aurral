@@ -19,6 +19,9 @@ import {
   getLibraryReadModelForAlbumReferences,
 } from "../../../services/libraryReadModel.ts";
 import { getLibraryForTrackIds } from "../../../services/libraryQueryService.ts";
+import { db } from "../../../config/db-sqlite.ts";
+import { isAurralOwnedPath } from "../../../services/qualityProfile.ts";
+import { readOnlyFolderPaths } from "../../../services/libraryFolders.ts";
 import { stripFilesystemPaths } from "../../../services/publicLibrary.ts";
 import { asAppError } from "../../../../lib/errors.ts";
 import { isErrorStatus, isFailure } from "../../shared/errorStatus.ts";
@@ -154,6 +157,59 @@ export default new Hono<AppEnv>()
         500,
       );
     }
+  })
+  .get("/tracks/quality-policy-snapshot", requireAuth, requireAdmin, noCache, (c) => {
+    const readOnlyRoots = readOnlyFolderPaths();
+    const rows = db
+      .prepare<
+        [],
+        {
+          track_id: number;
+          album_id: number | null;
+          path: string;
+          format: string | null;
+          monitored: number;
+          starred: number;
+          max_rating: number;
+          play_count: number;
+        }
+      >(
+        `SELECT media.track_id, media.album_id, media.path, media.format, track.monitored,
+           EXISTS(
+             SELECT 1 FROM subsonic_stars AS star
+             WHERE star.entity_kind = 'song' AND star.entity_key = track.identity_key
+           ) AS starred,
+           COALESCE((
+             SELECT MAX(r.rating) FROM subsonic_ratings AS r
+             WHERE r.entity_kind = 'song' AND r.entity_key = track.identity_key
+           ), 0) AS max_rating,
+           (
+             SELECT COUNT(*) FROM play_events AS pe
+             WHERE pe.track_id = track.id
+                OR (track.mbid IS NOT NULL AND pe.track_mbid = track.mbid)
+           ) AS play_count
+         FROM library_media_files AS media
+         JOIN library_tracks AS track ON track.id = media.track_id
+         WHERE media.source = 'aurral' AND media.available = 1
+         ORDER BY media.id`,
+      )
+      .all();
+    return c.json(
+      {
+        tracks: rows.map((row) => ({
+          trackId: row.track_id,
+          albumId: row.album_id,
+          path: row.path,
+          format: row.format,
+          monitored: row.monitored === 1,
+          starred: row.starred === 1,
+          maxRating: Number(row.max_rating) || 0,
+          playCount: Number(row.play_count) || 0,
+          isAurralOwned: isAurralOwnedPath(row.path, readOnlyRoots),
+        })),
+      },
+      200,
+    );
   })
   .get("/tracks/:id/files", requireAdmin, noCache, (c) => {
     const [track] = getLibraryForTrackIds({ ids: [c.req.param("id")] }).tracks;
