@@ -354,14 +354,14 @@ const ratingFields = (library: Viewer, key: string) => {
 const replayGainFromMetadata = (metadata: unknown) => {
   const tags = readField(metadata, "tags");
   const values = [
-    ["trackGain", "replaygain_track_gain", "dB"],
-    ["albumGain", "replaygain_album_gain", "dB"],
-    ["trackPeak", "replaygain_track_peak", "ratio"],
-    ["albumPeak", "replaygain_album_peak", "ratio"],
+    ["trackGain", "replayGainTrackGain", "replaygain_track_gain", "dB"],
+    ["albumGain", "replayGainAlbumGain", "replaygain_album_gain", "dB"],
+    ["trackPeak", "replayGainTrackPeak", "replaygain_track_peak", "ratio"],
+    ["albumPeak", "replayGainAlbumPeak", "replaygain_album_peak", "ratio"],
   ] as const;
   return Object.fromEntries(
-    values.flatMap(([name, tag, unit]) => {
-      const raw = readField(tags, tag);
+    values.flatMap(([name, tag, legacyTag, unit]) => {
+      const raw = readField(tags, tag) ?? readField(tags, legacyTag);
       const value = typeof raw === "number" ? raw : readField(raw, unit);
       return typeof value === "number" && Number.isFinite(value) ? [[name, value]] : [];
     }),

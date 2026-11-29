@@ -663,6 +663,27 @@ describe("with sign-in required", () => {
     );
   });
 
+  test("an artist uses secondary artwork when its primary photo is missing", async (t) => {
+    const missing = "https://images.example/missing-primary.png";
+    const fallback = "https://images.example/working-secondary.png";
+    const requests = stubImageHost(t, blue, [missing]);
+    const mbid = "e87f2831-184a-4d9e-9434-29c9b9e4b814";
+    const artist = libraryStore.upsertLibraryArtist({
+      identityKey: "fallback-photo-artist",
+      name: "Fallback Photo Artist",
+      mbid,
+    });
+    dbOps.setImage(mbid, missing, [
+      { image: missing, front: true, types: ["Poster"] },
+      { image: fallback, front: false, types: ["Fanart"] },
+    ]);
+
+    const result = await requestCover(artist.id, { kind: "artists" });
+    assert.equal(result.status, 200);
+    assert.equal(await isBlue(result.body), true);
+    assert.deepEqual(requests, [missing, fallback]);
+  });
+
   test("an album with no files and no cover shows its artist's photo", async (t) => {
     const requests = stubImageHost(t, blue);
     const mbid = "5b0e5a7c-6f3d-4a52-9e1c-2f7a1d3c8b40";

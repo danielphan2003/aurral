@@ -286,9 +286,15 @@ function metadataImageUrl(metadataJson: string | null) {
 
 async function findArtistPhoto(mbid: string): Promise<ArtworkLookup> {
   const image = await getArtistImage(mbid);
-  const photo = image.url ? await downloadArtwork(image.url) : null;
-  if (photo?.artwork) return photo;
-  return { artwork: null, transient: Boolean(photo?.transient || image.transientError) };
+  const candidates = new Set([image.url, ...image.images.map((candidate) => candidate.image)]);
+  let transient = Boolean(image.transientError);
+  for (const url of candidates) {
+    if (!url) continue;
+    const photo = await downloadArtwork(url);
+    if (photo.artwork) return photo;
+    transient ||= Boolean(photo.transient);
+  }
+  return { artwork: null, transient };
 }
 
 async function findDeezerCover(artistName: string, albumTitle: string): Promise<ArtworkLookup> {
